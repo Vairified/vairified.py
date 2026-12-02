@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- towncrier release notes start -->
 
+## [0.10.0] - 2026-12-02
+
+### Added
+
+- **`client.referrals.attribute()` can name the ambassador by member id.** Pass `ambassador_member_id` (the numeric member id `referrals.get()` reports) instead of `referral_code`. Exactly one of the two is required; both or neither is refused with `ValidationError` before anything is sent. The ambassador must still hold a current ambassador or VAIR Pro certification, and every other rule is unchanged: new accounts only (`registration_published_at` is still required), first touch wins, safe to retry. `referral_code` is now an optional keyword argument.
+
+### Changed
+
+- **A request whose `member_ids` includes the ambassador being credited is refused** by the server with a 400 (`ValidationError`), on either identifier, and nothing in that request is written. Drop the ambassador's own id and resubmit.
+
 ## [0.9.0] - 2026-10-25
 
 ### Added
