@@ -273,6 +273,8 @@ def _raise_from_response(response: httpx.Response) -> None:
 # Publication dates are exchanged as calendar dates, never timestamps: the rule
 # they feed asks "did this account pre-date my event?", nothing finer.
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+#: The API's bound on a member id (a 32-bit integer).
+_MAX_MEMBER_ID = 2_147_483_647
 
 
 class _Resource:
@@ -991,12 +993,19 @@ class ReferralsResource(_Resource):
     async def attribute(
         self,
         *,
-        referral_code: str,
         registration_published_at: str,
         member_ids: Sequence[int],
+        referral_code: str | None = None,
+        ambassador_member_id: int | None = None,
     ) -> AttributionResult:
         """
         Credit an ambassador for players their event recruited.
+
+        Name the ambassador with **exactly one** of ``referral_code`` (their
+        public handle) or ``ambassador_member_id`` (their numeric member id, as
+        :meth:`get` reports it). Either way they must hold a current ambassador
+        or VAIR Pro certification. A list that includes the ambassador themself
+        is refused with :class:`ValidationError` and nothing is written.
 
         ``registration_published_at`` is the date the event's registration page
         was **first published**. Accounts created before it did not come from
@@ -1010,12 +1019,16 @@ class ReferralsResource(_Resource):
         database, so a resubmitted player returns ``already_attributed`` and
         nothing changes.
 
-        :param referral_code: The ambassador's public referral code.
         :param registration_published_at: Publication date, ``YYYY-MM-DD``.
         :param member_ids: Member ids to attribute (max 500).
+        :param referral_code: The ambassador's public referral code.
+        :param ambassador_member_id: The ambassador's numeric member id.
         :returns: An :class:`AttributionResult` with one entry per member id.
-        :raises ValidationError: If the code is blank, the list is empty or
-            holds more than 500 ids, or the date is not ``YYYY-MM-DD``.
+        :raises ValidationError: If not exactly one of ``referral_code`` and
+            ``ambassador_member_id`` is given, the code is blank, the member id
+            is not a positive integer up to 2147483647, the list is empty or
+            holds more than 500 ids, or the date is not ``YYYY-MM-DD``; or, from
+            the server, if the ambassador is not current or is in the list.
 
         Example::
 
@@ -1028,10 +1041,36 @@ class ReferralsResource(_Resource):
             print(result.attributed, "newly credited")
             print("need a human:", result.already_attributed)
             print("too old to credit:", result.predated_event)
+
+            # Or name the ambassador by member id:
+            await client.referrals.attribute(
+                ambassador_member_id=4873001,
+                registration_published_at="2026-08-01",
+                member_ids=[4873327],
+            )
         """
-        code = referral_code.strip()
-        if not code:
-            raise ValidationError("A referral code is required")
+        if (referral_code is None) == (ambassador_member_id is None):
+            raise ValidationError(
+                "Give exactly one of referral_code and ambassador_member_id"
+            )
+        ambassador: dict[str, str | int]
+        if referral_code is not None:
+            code = referral_code.strip()
+            if not code:
+                raise ValidationError("A referral code is required")
+            ambassador = {"referralCode": code}
+        else:
+            # bool is an int subclass; True is not a member id.
+            if (
+                isinstance(ambassador_member_id, bool)
+                or not isinstance(ambassador_member_id, int)
+                or not 1 <= ambassador_member_id <= _MAX_MEMBER_ID
+            ):
+                raise ValidationError(
+                    "ambassador_member_id must be a positive integer no greater than "
+                    f"{_MAX_MEMBER_ID}"
+                )
+            ambassador = {"ambassadorMemberId": ambassador_member_id}
         # Checked here so a typo fails immediately rather than as a 400 the
         # caller has to interpret -- and because a wrong date silently changes
         # who is creditable, which is worse than an outright rejection.
@@ -1049,7 +1088,7 @@ class ReferralsResource(_Resource):
             "POST",
             "/partner/ambassador/attribution",
             json={
-                "referralCode": code,
+                **ambassador,
                 "registrationPublishedAt": registration_published_at,
                 "memberIds": ids,
             },

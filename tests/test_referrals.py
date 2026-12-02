@@ -12,6 +12,9 @@ SDKs must not drift.
 
 from __future__ import annotations
 
+import json
+import re
+
 import pytest
 import respx
 from httpx import Response
@@ -20,6 +23,7 @@ from vairified import (
     AttributionResult,
     MembersAttributionResult,
     Vairified,
+    VairifiedError,
     ValidationError,
 )
 
@@ -210,6 +214,108 @@ class TestReferralsAttribute:
                     registration_published_at="2026-08-01",
                     member_ids=list(range(1, 502)),
                 )
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_names_the_ambassador_by_member_id(self, api_key, base_url):
+        route = respx.post(f"{base_url}/partner/ambassador/attribution").mock(
+            return_value=Response(
+                200,
+                json={
+                    "attributed": 1,
+                    "results": [{"memberId": 4873327, "outcome": "attributed"}],
+                },
+            )
+        )
+
+        async with Vairified(api_key=api_key, base_url=base_url) as client:
+            result = await client.referrals.attribute(
+                ambassador_member_id=4873001,
+                registration_published_at="2026-10-20",
+                member_ids=[4873327],
+            )
+
+        assert result.with_outcome("attributed") == [4873327]
+        # No referralCode key at all: the server refuses a request carrying both.
+        assert json.loads(route.calls.last.request.content) == {
+            "ambassadorMemberId": 4873001,
+            "registrationPublishedAt": "2026-10-20",
+            "memberIds": [4873327],
+        }
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_requires_exactly_one_identifier_sending_nothing_otherwise(
+        self, api_key, base_url
+    ):
+        route = respx.post(f"{base_url}/partner/ambassador/attribution")
+        async with Vairified(api_key=api_key, base_url=base_url) as client:
+            with pytest.raises(ValidationError, match="exactly one"):
+                await client.referrals.attribute(
+                    referral_code="c",
+                    ambassador_member_id=5,
+                    registration_published_at="2026-08-01",
+                    member_ids=[1],
+                )
+            with pytest.raises(ValidationError, match="exactly one"):
+                await client.referrals.attribute(
+                    registration_published_at="2026-08-01", member_ids=[1]
+                )
+        assert not route.called
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad_id", [0, -3, 1.5, True, 2_147_483_648])
+    async def test_rejects_a_bad_ambassador_member_id(self, api_key, base_url, bad_id):
+        async with Vairified(api_key=api_key, base_url=base_url) as client:
+            with pytest.raises(ValidationError):
+                await client.referrals.attribute(
+                    ambassador_member_id=bad_id,
+                    registration_published_at="2026-08-01",
+                    member_ids=[1],
+                )
+
+    @respx.mock
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "member 4873001 is not a current ambassador.",
+            "memberIds includes 4873001, the ambassador being credited; an ambassador "
+            "cannot be credited with their own account.",
+        ],
+    )
+    async def test_surfaces_server_refusals_as_validation_errors(
+        self, api_key, base_url, message
+    ):
+        respx.post(f"{base_url}/partner/ambassador/attribution").mock(
+            return_value=Response(400, json={"statusCode": 400, "message": message})
+        )
+
+        async with Vairified(api_key=api_key, base_url=base_url) as client:
+            with pytest.raises(ValidationError, match=re.escape(message)):
+                await client.referrals.attribute(
+                    ambassador_member_id=4873001,
+                    registration_published_at="2026-08-01",
+                    member_ids=[4873327, 4873001],
+                )
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_surfaces_a_key_without_the_write_scope_as_a_403(
+        self, api_key, base_url
+    ):
+        respx.post(f"{base_url}/partner/ambassador/attribution").mock(
+            return_value=Response(403, json={"statusCode": 403, "message": "Forbidden"})
+        )
+
+        async with Vairified(api_key=api_key, base_url=base_url) as client:
+            with pytest.raises(VairifiedError) as excinfo:
+                await client.referrals.attribute(
+                    ambassador_member_id=4873001,
+                    registration_published_at="2026-08-01",
+                    member_ids=[1],
+                )
+        assert excinfo.value.status_code == 403
 
 
 # ---------------------------------------------------------------------------
